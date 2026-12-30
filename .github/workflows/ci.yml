@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Compile every module
+        run: mvn -B -ntp compile
+      # The tests of examples are left out: MeshChatSystemTest is written for classes that do not exist.
+      - name: Test core and connectors
+        run: mvn -B -ntp -pl core,connectors test

@@ -2,8 +2,7 @@
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Java Version](https://img.shields.io/badge/Java-21%2B-orange.svg)](https://openjdk.java.net/)
-[![Build Status](https://img.shields.io/badge/Build-Passing-green.svg)]()
-[![Coverage](https://img.shields.io/badge/Coverage-95%25-brightgreen.svg)]()
+[![CI](https://github.com/xaviercallens/amcp/actions/workflows/ci.yml/badge.svg)](https://github.com/xaviercallens/amcp/actions/workflows/ci.yml)
 [![Enterprise Edition](https://img.shields.io/badge/Edition-Enterprise-gold.svg)]()
 [![Multi-Repository](https://img.shields.io/badge/Multi--Repository-Supported-purple.svg)]()
 
@@ -21,7 +20,7 @@
 - **🧪 Comprehensive Testing** - TestContainers, performance benchmarks, chaos engineering
 - **💰 Real-Time Financial Integration** - Live stock data, market analysis, investment insights
 - **✈️ Intelligent Travel Services** - Multi-destination planning, weather integration, budget optimization
-- **🛡️ Mission-Critical Reliability** - 95% test coverage, formal verification, enterprise SLA support
+- **🛡️ Mission-Critical Reliability** - Automated tests in CI, enterprise SLA support
 
 ## 🎯 Enterprise Features & Demonstrations
 
@@ -97,7 +96,7 @@
 **Security Architecture:**
 - 🔐 **Multi-Factor Authentication (MFA)** - TOTP, SMS, Email, Hardware Keys, Backup Codes
 - 📋 **Certificate-Based Authentication (mTLS)** - X.509 validation, CRL/OCSP, Custom CA
-- 🎫 **JWT Token Management** - Standards compliance, per-tenant signing, OAuth2/OIDC
+- 🎫 **JWT Token Management** - HS256 verification with one secret per tenant (`setJwtSecret`, at least 32 bytes)
 - �️ **Role-Based Access Control (RBAC)** - Fine-grained permissions, role hierarchies
 - 📊 **Security Audit & Compliance** - Comprehensive logging, SIEM integration, compliance reports
 - ⏰ **Advanced Session Management** - Configurable timeouts, concurrent session limits
@@ -205,7 +204,6 @@ amcp-v1.5-enterprise-edition/
 │   ├── MESHCHAT_API_REFERENCE.md     # Developer API docs
 │   └── MESHCHAT_QUICK_START.md       # Getting started guide
 ├── 🔧 scripts/                       # Build and deployment scripts
-├── 📜 formal-verification/           # TLA+ specifications
 ├── 🏷️ Enterprise Documentation/      # Enterprise-specific guides
 │   ├── ENTERPRISE_LEVERAGE_GUIDE.md  # How to leverage enterprise features
 │   ├── ADVANCED_SECURITY_SUITE.md    # Security implementation guide
@@ -521,8 +519,7 @@ public class EnterpriseA2ABridge {
 - **Performance Benchmarking** - Load testing, stress testing, capacity planning
 - **Security Validation** - Vulnerability scanning, penetration testing, compliance checks
 - **Chaos Engineering** - Fault injection, resilience testing, disaster recovery validation
-- **Code Quality Gates** - 95% test coverage, SpotBugs, Checkstyle, PMD analysis
-- **Formal Verification** - TLA+ specifications for migration safety and consistency
+- **Code Quality Gates** - SpotBugs, Checkstyle, PMD analysis
 
 ## 🧪 Enterprise Testing & Validation
 
@@ -533,7 +530,7 @@ AMCP v1.5 Enterprise Edition includes the most comprehensive testing framework i
 mvn clean test -P enterprise-tests
 
 # Individual test categories
-mvn test -P unit-tests          # Unit tests (95% coverage)
+mvn test -P unit-tests          # Unit tests
 mvn test -P integration         # Integration tests with TestContainers
 mvn test -P performance         # Performance benchmarks and load testing
 mvn test -P security           # Security validation and penetration testing
@@ -583,14 +580,9 @@ public class EnterpriseIntegrationTest {
 }
 ```
 
-### 🔍 Formal Verification with TLA+
+### 🔍 Formal Verification
 
-Enterprise-grade formal specifications ensure system correctness:
-
-- **Migration Protocol Safety** - Ensures agent state consistency during migration
-- **Event Ordering Guarantees** - Validates message delivery and ordering properties
-- **Security Invariants** - Proves authentication and authorization correctness
-- **Fault Tolerance** - Verifies system behavior under various failure scenarios
+This repository holds no formal specification yet. A Lean 4 model of an AMCP message envelope, with separate statements, lives in [AgoraSwarmHermes](https://github.com/xaviercallens/AgoraSwarmHermes/tree/main/lean4). It is not a proof about this Java code.
 
 ## 🌟 Enterprise Use Cases & Success Stories
 
@@ -896,11 +888,9 @@ We welcome enterprise contributions and partnerships! Please see [CONTRIBUTING.m
 5. Submit a pull request with enterprise documentation
 
 ### 📊 **Enterprise Code Quality Standards**
-- **95%+ test coverage** with comprehensive enterprise scenarios
 - **Enterprise security review** for all security-related changes
 - **Performance benchmarking** for any performance-critical features
 - **Comprehensive documentation** including enterprise use cases
-- **Formal verification** for critical system properties
 - **All commits must be signed** with enterprise certificate
 
 ### 🏆 **Enterprise Recognition Program**

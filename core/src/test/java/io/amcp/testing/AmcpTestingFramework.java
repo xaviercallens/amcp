@@ -89,8 +89,8 @@ public class AmcpTestingFramework {
         this.configuration = configuration;
         this.metricsCollector = new TestMetricsCollector();
         this.performanceBenchmark = new PerformanceBenchmark(configuration);
-        this.securityValidator = new SecurityTestValidator();
-        this.chaosEngine = new ChaosTestEngine();
+        this.securityValidator = new SecurityTestValidator(configuration);
+        this.chaosEngine = new ChaosTestEngine(configuration);
         this.testScenarios = new ConcurrentHashMap<>();
         
         initializeTestScenarios();
@@ -148,11 +148,12 @@ public class AmcpTestingFramework {
             
         } catch (Exception e) {
             logger.severe("Test suite execution failed: " + e.getMessage());
-            resultBuilder.error(e.getMessage());
+            resultBuilder.errors(List.of(String.valueOf(e.getMessage())));
         }
         
-        Duration executionTime = Duration.between(startTime, Instant.now());
-        resultBuilder.executionTime(executionTime);
+        Instant endTime = Instant.now();
+        Duration executionTime = Duration.between(startTime, endTime);
+        resultBuilder.startTime(startTime).endTime(endTime);
         
         TestSuiteResult result = resultBuilder.build();
         
@@ -187,7 +188,8 @@ public class AmcpTestingFramework {
             result.addCheck("elasticsearch_connectivity", testElasticsearchConnectivity());
             
             // Container health checks
-            result.addCheck("container_health", validateContainerHealth());
+            validateContainerHealth(); // throws if a container is down
+            result.addCheck("container_health", true);
             
             // Network connectivity tests
             result.addCheck("network_connectivity", testNetworkConnectivity());
@@ -251,7 +253,7 @@ public class AmcpTestingFramework {
     public TestResult runSecurityValidation(EventBroker eventBroker) {
         logger.info("🔒 Running security validation tests");
         
-        return securityValidator.runValidation(eventBroker, metricsCollector);
+        return securityValidator.runSecurityTests(eventBroker, metricsCollector);
     }
     
     /**
@@ -475,11 +477,11 @@ public class AmcpTestingFramework {
             AtomicInteger receivedCount = new AtomicInteger(0);
             
             // Subscribe to test events
-            eventBroker.subscribe("test.**", event -> {
+            eventBroker.subscribe(TestSubscriber.of(event -> {
                 receivedCount.incrementAndGet();
                 receivedLatch.countDown();
                 return CompletableFuture.completedFuture(null);
-            });
+            }), "test.**");
             
             // Publish test event
             Event testEvent = Event.builder()
@@ -511,24 +513,24 @@ public class AmcpTestingFramework {
             CountDownLatch completionLatch = new CountDownLatch(6); // 3 events * 2 matching subscriptions
             
             // Pattern subscriptions
-            eventBroker.subscribe("order.**", event -> {
+            eventBroker.subscribe(TestSubscriber.of(event -> {
                 orderEvents.incrementAndGet();
                 allEvents.incrementAndGet();
                 completionLatch.countDown();
                 return CompletableFuture.completedFuture(null);
-            });
+            }), "order.**");
             
-            eventBroker.subscribe("user.**", event -> {
+            eventBroker.subscribe(TestSubscriber.of(event -> {
                 userEvents.incrementAndGet();
                 allEvents.incrementAndGet();
                 completionLatch.countDown();
                 return CompletableFuture.completedFuture(null);
-            });
+            }), "user.**");
             
-            eventBroker.subscribe("**", event -> {
+            eventBroker.subscribe(TestSubscriber.of(event -> {
                 completionLatch.countDown();
                 return CompletableFuture.completedFuture(null);
-            });
+            }), "**");
             
             // Publish test events
             List<Event> testEvents = List.of(
@@ -643,18 +645,18 @@ public class AmcpTestingFramework {
         
         StringBuilder report = new StringBuilder();
         report.append("\n=============== AMCP Test Suite Report ===============\n");
-        report.append("Execution Time: ").append(result.getExecutionTime().getSeconds()).append("s\n");
+        report.append("Execution Time: ").append(result.getTotalDuration().getSeconds()).append("s\n");
         report.append("Success Rate: ").append(String.format("%.1f%%", result.getSuccessRate())).append("\n");
         report.append("Total Tests: ").append(result.getTotalTests()).append("\n");
         report.append("Passed: ").append(result.getPassedTests()).append("\n");
         report.append("Failed: ").append(result.getFailedTests()).append("\n");
         report.append("\n");
         
-        result.getResults().forEach((category, testResult) -> {
-            report.append("Category: ").append(category).append("\n");
-            report.append("  Status: ").append(testResult.isSuccess() ? "PASSED" : "FAILED").append("\n");
-            if (testResult.getError() != null) {
-                report.append("  Error: ").append(testResult.getError()).append("\n");
+        result.getTestResults().forEach(testResult -> {
+            report.append("Category: ").append(testResult.getTestName()).append("\n");
+            report.append("  Status: ").append(testResult.isPassed() ? "PASSED" : "FAILED").append("\n");
+            if (testResult.getErrorMessage() != null) {
+                report.append("  Error: ").append(testResult.getErrorMessage()).append("\n");
             }
             report.append("\n");
         });

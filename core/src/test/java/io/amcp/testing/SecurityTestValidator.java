@@ -677,7 +677,7 @@ public class SecurityTestValidator {
     // Helper methods (simulated implementations)
     
     private boolean authenticateEvent(Event event) {
-        String token = event.getMetadata().get("auth_token");
+        String token = event.getMetadata("auth_token", String.class);
         return "valid-auth-token-12345".equals(token);
     }
     

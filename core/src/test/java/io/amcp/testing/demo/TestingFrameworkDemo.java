@@ -41,6 +41,11 @@ public class TestingFrameworkDemo {
         logger.info("✅ All demos completed successfully!");
     }
     
+    private static TestResult runAllTests(AmcpTestingFramework framework) {
+        TestSuiteResult suite = framework.runComprehensiveTestSuite(new InMemoryEventBroker());
+        return TestResult.combine("all", suite.getTestResults());
+    }
+    
     /**
      * Basic testing framework demonstration
      */
@@ -88,7 +93,7 @@ public class TestingFrameworkDemo {
             logger.info("📊 Starting performance benchmarks...");
             
             // Run performance tests
-            TestResult result = framework.runPerformanceTests();
+            TestResult result = framework.runPerformanceBenchmarks(new InMemoryEventBroker());
             
             // Display results with metrics
             displayResults("Performance Benchmarks", result);
@@ -119,7 +124,7 @@ public class TestingFrameworkDemo {
             logger.info("🛡️ Starting security validation tests...");
             
             // Run security tests
-            TestResult result = framework.runSecurityTests();
+            TestResult result = framework.runSecurityValidation(new InMemoryEventBroker());
             
             // Display results with security metrics
             displayResults("Security Validation", result);
@@ -151,7 +156,7 @@ public class TestingFrameworkDemo {
             logger.info("   Warning: This may cause temporary system instability");
             
             // Run chaos tests
-            TestResult result = framework.runChaosTests();
+            TestResult result = framework.runChaosTests(new InMemoryEventBroker());
             
             // Display results with chaos metrics
             displayResults("Chaos Engineering", result);
@@ -183,7 +188,7 @@ public class TestingFrameworkDemo {
             logger.info("   This includes all test categories and may take several minutes");
             
             // Run all tests
-            TestResult result = framework.runAllTests();
+            TestResult result = runAllTests(framework);
             
             // Display comprehensive results
             displayResults("Comprehensive Test Suite", result);
@@ -354,7 +359,7 @@ public class TestingFrameworkDemo {
         
         try {
             // Create custom configuration
-            TestConfiguration config = TestConfiguration.builder()
+            TestConfiguration config = new TestConfiguration.Builder()
                 .enableTestContainers(true)
                 .enablePerformanceTests(true)
                 .enableSecurityTests(true)
@@ -377,8 +382,8 @@ public class TestingFrameworkDemo {
             
             // Run selected tests
             TestResult infraResult = framework.runInfrastructureTests();
-            TestResult perfResult = framework.runPerformanceTests();
-            TestResult secResult = framework.runSecurityTests();
+            TestResult perfResult = framework.runPerformanceBenchmarks(new InMemoryEventBroker());
+            TestResult secResult = framework.runSecurityValidation(new InMemoryEventBroker());
             
             // Display individual results
             displayResults("Infrastructure Tests", infraResult);
@@ -449,7 +454,7 @@ public class TestingFrameworkDemo {
             
             // Run selected configuration
             AmcpTestingFramework framework = new AmcpTestingFramework(config);
-            TestResult result = framework.runAllTests();
+            TestResult result = runAllTests(framework);
             
             // Display results
             displayResults(testName + " Test Suite", result);

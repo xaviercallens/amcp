@@ -2,6 +2,16 @@ package io.amcp.security;
 
 import io.amcp.core.AgentID;
 
+import org.jose4j.jwa.AlgorithmConstraints;
+import org.jose4j.jws.AlgorithmIdentifiers;
+import org.jose4j.jwt.MalformedClaimException;
+import org.jose4j.jwt.consumer.InvalidJwtException;
+import org.jose4j.jwt.consumer.JwtConsumer;
+import org.jose4j.jwt.consumer.JwtConsumerBuilder;
+import org.jose4j.keys.HmacKey;
+
+import java.nio.charset.StandardCharsets;
+import java.security.Key;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.util.*;
@@ -12,6 +22,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 
 /**
  * Advanced Security Manager for AMCP v1.5 Enterprise Edition
@@ -32,11 +43,18 @@ public class AdvancedSecurityManager {
     
     private static final Logger logger = Logger.getLogger(AdvancedSecurityManager.class.getName());
     
+    /** Audience that every accepted JWT must name. */
+    public static final String JWT_AUDIENCE = "amcp";
+    /** Claim that must hold the tenant the JWT was issued for. */
+    public static final String JWT_TENANT_CLAIM = "tenant_id";
+    /** HS256 needs a key at least as long as its 256-bit output. */
+    private static final int MIN_JWT_SECRET_BYTES = 32;
+    
     private final Map<String, SecurityContext> activeSessions;
     private final Map<String, Set<String>> userRoles;
     private final Map<String, Map<String, Object>> userPermissions;
     private final Map<String, X509Certificate> trustedCertificates;
-    private final Map<String, String> jwtSecrets; // Per tenant JWT secrets
+    private final Map<String, Key> jwtKeys; // Per tenant HS256 keys
     private final SecurityAuditLogger auditLogger;
     private final ScheduledExecutorService scheduler;
     private final SecurityConfiguration configuration;
@@ -59,7 +77,7 @@ public class AdvancedSecurityManager {
         this.userRoles = new ConcurrentHashMap<>();
         this.userPermissions = new ConcurrentHashMap<>();
         this.trustedCertificates = new ConcurrentHashMap<>();
-        this.jwtSecrets = new ConcurrentHashMap<>();
+        this.jwtKeys = new ConcurrentHashMap<>();
         this.auditLogger = new SecurityAuditLogger();
         this.scheduler = Executors.newScheduledThreadPool(2);
         this.accessPolicies = new ConcurrentHashMap<>();
@@ -239,7 +257,6 @@ public class AdvancedSecurityManager {
     public CompletableFuture<AuthenticationResult> authenticateWithJwt(String jwtToken, String tenantId) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                // Parse and validate JWT (simplified - would use proper JWT library)
                 JwtClaims claims = parseAndValidateJwt(jwtToken, tenantId);
                 
                 SecurityAuditEntry.Builder auditBuilder = SecurityAuditEntry.builder()
@@ -398,6 +415,20 @@ public class AdvancedSecurityManager {
     }
     
     /**
+     * Set the HS256 secret that verifies a tenant's JWTs. Without one, every JWT of that tenant is refused.
+     *
+     * @throws IllegalArgumentException if the secret is shorter than 32 bytes
+     */
+    public void setJwtSecret(String tenantId, String secret) {
+        byte[] bytes = secret.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length < MIN_JWT_SECRET_BYTES) {
+            throw new IllegalArgumentException("JWT secret must be at least " + MIN_JWT_SECRET_BYTES + " bytes");
+        }
+        jwtKeys.put(tenantId, new HmacKey(bytes));
+        logger.info("Configured JWT secret for tenant: " + tenantId);
+    }
+    
+    /**
      * Add trusted certificate
      */
     public void addTrustedCertificate(String alias, X509Certificate certificate) {
@@ -510,16 +541,51 @@ public class AdvancedSecurityManager {
         return false;
     }
     
-    private JwtClaims parseAndValidateJwt(String token, String tenantId) throws Exception {
-        // This would use a proper JWT library like jjwt
-        // For demo purposes, creating a simple implementation
-        String secret = jwtSecrets.get(tenantId);
-        if (secret == null) {
+    /**
+     * Checks the signature first, then expiry, issuer, audience and tenant.
+     * Only HS256 is accepted, whatever algorithm the token header announces.
+     */
+    private JwtClaims parseAndValidateJwt(String token, String tenantId) {
+        if (token == null || tenantId == null) {
+            throw new SecurityException("JWT and tenant are required");
+        }
+        Key key = jwtKeys.get(tenantId);
+        if (key == null) {
             throw new SecurityException("No JWT secret configured for tenant: " + tenantId);
         }
         
-        // Simple JWT parsing (would use proper library in production)
-        return new JwtClaims("user", tenantId, Set.of("USER"), Map.of(), Instant.now().plusSeconds(3600));
+        JwtConsumer consumer = new JwtConsumerBuilder()
+            .setJwsAlgorithmConstraints(AlgorithmConstraints.ConstraintType.PERMIT, AlgorithmIdentifiers.HMAC_SHA256)
+            .setVerificationKey(key)
+            .setRequireExpirationTime()
+            .setRequireSubject()
+            .setExpectedIssuer(configuration.getJwtIssuer())
+            .setExpectedAudience(JWT_AUDIENCE)
+            .build();
+        
+        try {
+            org.jose4j.jwt.JwtClaims claims = consumer.processToClaims(token);
+            if (!tenantId.equals(claims.getClaimValue(JWT_TENANT_CLAIM))) {
+                throw new SecurityException("JWT was issued for another tenant");
+            }
+            
+            Set<String> roles = claims.hasClaim("roles")
+                ? Set.copyOf(claims.getStringListClaimValue("roles")) : Set.of();
+            Map<String, Object> permissions = new HashMap<>();
+            if (claims.hasClaim("permissions")) {
+                claims.getClaimValue("permissions", Map.class)
+                    .forEach((name, value) -> permissions.put(String.valueOf(name), value));
+            }
+            return new JwtClaims(claims.getSubject(), claims.getIssuer(), roles, permissions,
+                Instant.ofEpochMilli(claims.getExpirationTime().getValueInMillis()), claims.getAudience());
+        } catch (InvalidJwtException e) {
+            // The library's message can hold the token and its claims, so log only the error codes.
+            throw new SecurityException("JWT rejected, error codes " + e.getErrorDetails().stream()
+                .map(detail -> String.valueOf(detail.getErrorCode()))
+                .collect(Collectors.joining(",")));
+        } catch (MalformedClaimException e) {
+            throw new SecurityException("JWT has a malformed claim");
+        }
     }
     
     private boolean checkAccessPolicies(SecurityContext context, String resource, String action) {
@@ -633,13 +699,13 @@ public class AdvancedSecurityManager {
         private final List<String> audience;
         
         public JwtClaims(String subject, String issuer, Set<String> roles, 
-                        Map<String, Object> permissions, Instant expiration) {
+                        Map<String, Object> permissions, Instant expiration, List<String> audience) {
             this.subject = subject;
             this.issuer = issuer;
             this.roles = roles;
             this.permissions = permissions;
             this.expiration = expiration;
-            this.audience = List.of("amcp");
+            this.audience = audience;
         }
         
         public String getSubject() { return subject; }
