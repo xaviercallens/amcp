@@ -65,7 +65,11 @@ public class AdvancedSecurityManager {
     
     // Multi-factor authentication
     private final Map<String, MfaConfiguration> mfaConfigurations;
-    private final Map<String, String> pendingMfaChallenges;
+    private final Map<String, UserKey> pendingMfaChallenges;
+    
+    // Password authentication
+    private final Map<UserKey, PasswordAccount> accounts;
+    private final PasswordAccount unknownAccount;
     
     // Certificate-based authentication
     private final CertificateValidator certificateValidator;
@@ -84,6 +88,8 @@ public class AdvancedSecurityManager {
         this.sessionTimeouts = new ConcurrentHashMap<>();
         this.mfaConfigurations = new ConcurrentHashMap<>();
         this.pendingMfaChallenges = new ConcurrentHashMap<>();
+        this.accounts = new ConcurrentHashMap<>();
+        this.unknownAccount = newAccount(UUID.randomUUID().toString());
         this.certificateValidator = new CertificateValidator();
         this.certificateToUser = new ConcurrentHashMap<>();
         
@@ -104,8 +110,11 @@ public class AdvancedSecurityManager {
                     .resource("security/auth")
                     .timestamp(Instant.now());
                 
-                // Validate credentials (would integrate with actual auth provider)
-                boolean credentialsValid = validateCredentials(username, password, tenantId);
+                UserKey user = new UserKey(tenantId, username);
+                PasswordAccount account = accounts.get(user);
+                // An unknown user costs the same time as a wrong password, and gets the same answer.
+                boolean credentialsValid = (account != null ? account : unknownAccount)
+                    .checkPassword(password, Instant.now()) && account != null;
                 
                 if (!credentialsValid) {
                     auditLogger.log(auditBuilder.success(false).errorMessage("Invalid credentials").build());
@@ -115,12 +124,18 @@ public class AdvancedSecurityManager {
                 // Check if MFA is required
                 MfaConfiguration mfaConfig = mfaConfigurations.get(username);
                 if (mfaConfig != null && mfaConfig.isEnabled()) {
-                    String challengeId = generateMfaChallenge(username, mfaConfig);
+                    String challengeId = generateMfaChallenge(user);
                     auditLogger.log(auditBuilder.success(true).metadata("mfa_challenge", challengeId).build());
                     return AuthenticationResult.mfaRequired(challengeId);
                 }
                 
+                if (configuration.isRequireMfa()) {
+                    auditLogger.log(auditBuilder.success(false).errorMessage("MFA required but not configured").build());
+                    return AuthenticationResult.failure("Invalid credentials");
+                }
+                
                 // Create security context
+                account.loginCompleted();
                 SecurityContext context = createSecurityContext(username, tenantId, "password");
                 String sessionId = context.getSessionId();
                 activeSessions.put(sessionId, context);
@@ -150,8 +165,8 @@ public class AdvancedSecurityManager {
     public CompletableFuture<AuthenticationResult> completeMfaAuthentication(
             String challengeId, String mfaCode, String tenantId) {
         return CompletableFuture.supplyAsync(() -> {
-            String username = pendingMfaChallenges.get(challengeId);
-            if (username == null) {
+            UserKey user = challengeId == null ? null : pendingMfaChallenges.get(challengeId);
+            if (user == null || !user.tenantId().equals(tenantId)) {
                 SecurityAuditEntry audit = SecurityAuditEntry.builder()
                     .principalId("unknown")
                     .tenantId(tenantId)
@@ -164,8 +179,13 @@ public class AdvancedSecurityManager {
                 return AuthenticationResult.failure("Invalid challenge");
             }
             
+            String username = user.username();
+            PasswordAccount account = accounts.get(user);
             MfaConfiguration mfaConfig = mfaConfigurations.get(username);
-            boolean mfaValid = validateMfaCode(username, mfaCode, mfaConfig);
+            // Removing the challenge is part of the check: two calls with one challenge cannot both succeed.
+            boolean mfaValid = account != null && mfaConfig != null && mfaConfig.isEnabled()
+                && account.checkTotp(Totp.decodeSecret(mfaConfig.getSecret()), mfaCode, Instant.now())
+                && pendingMfaChallenges.remove(challengeId, user);
             
             SecurityAuditEntry.Builder auditBuilder = SecurityAuditEntry.builder()
                 .principalId(username)
@@ -179,10 +199,8 @@ public class AdvancedSecurityManager {
                 return AuthenticationResult.failure("Invalid MFA code");
             }
             
-            // Remove pending challenge
-            pendingMfaChallenges.remove(challengeId);
-            
             // Create security context
+            account.loginCompleted();
             SecurityContext context = createSecurityContext(username, tenantId, "mfa");
             String sessionId = context.getSessionId();
             activeSessions.put(sessionId, context);
@@ -407,9 +425,40 @@ public class AdvancedSecurityManager {
     }
     
     /**
-     * Configure MFA for user
+     * Create a user of a tenant, or change their password. Only a salted hash is kept, in memory.
+     * Without this call the user cannot log in with a password.
+     *
+     * @throws IllegalArgumentException if the password does not meet the configured rules
+     */
+    public void setUserPassword(String username, String password, String tenantId) {
+        if (username == null || username.isBlank() || tenantId == null || tenantId.isBlank()) {
+            throw new IllegalArgumentException("Username and tenant are required");
+        }
+        if (password == null || password.length() < configuration.getPasswordMinLength()
+                || password.length() > PasswordAccount.MAX_PASSWORD_LENGTH) {
+            throw new IllegalArgumentException("Password must have between " + configuration.getPasswordMinLength()
+                + " and " + PasswordAccount.MAX_PASSWORD_LENGTH + " characters");
+        }
+        if (configuration.isPasswordComplexityRequired() && !(password.chars().anyMatch(Character::isUpperCase)
+                && password.chars().anyMatch(Character::isLowerCase) && password.chars().anyMatch(Character::isDigit))) {
+            throw new IllegalArgumentException("Password must mix upper case, lower case and digits");
+        }
+        accounts.put(new UserKey(tenantId, username), newAccount(password));
+        logger.info("Set password for user " + username + " of tenant " + tenantId);
+    }
+    
+    /**
+     * Configure MFA for user. Only TOTP can be verified here: SMS and e-mail would need a provider that sends the code.
+     *
+     * @throws IllegalArgumentException if the type is not TOTP or the secret is not valid Base32
      */
     public void configureMfa(String username, MfaConfiguration config) {
+        if (config.isEnabled()) {
+            if (!"TOTP".equalsIgnoreCase(config.getType())) {
+                throw new IllegalArgumentException("Unsupported MFA type: " + config.getType());
+            }
+            Totp.decodeSecret(config.getSecret());
+        }
         mfaConfigurations.put(username, config);
         logger.info("Configured MFA for user " + username + " type: " + config.getType());
     }
@@ -505,27 +554,18 @@ public class AdvancedSecurityManager {
             .build();
     }
     
-    private boolean validateCredentials(String username, String password, String tenantId) {
-        // This would integrate with actual authentication provider (LDAP, database, etc.)
-        // For demo purposes, we'll use simple validation
-        return username != null && !username.trim().isEmpty() && 
-               password != null && password.length() >= 8;
+    private PasswordAccount newAccount(String password) {
+        return new PasswordAccount(password, configuration.getMaxFailedAttempts(), configuration.getLockoutDuration());
     }
     
-    private String generateMfaChallenge(String username, MfaConfiguration config) {
+    private String generateMfaChallenge(UserKey user) {
         String challengeId = UUID.randomUUID().toString();
-        pendingMfaChallenges.put(challengeId, username);
+        pendingMfaChallenges.put(challengeId, user);
         
         // Schedule challenge cleanup
         scheduler.schedule(() -> pendingMfaChallenges.remove(challengeId), 5, TimeUnit.MINUTES);
         
         return challengeId;
-    }
-    
-    private boolean validateMfaCode(String username, String code, MfaConfiguration config) {
-        // This would integrate with actual MFA provider (TOTP, SMS, etc.)
-        // For demo purposes, we'll use simple validation
-        return code != null && code.length() == 6 && code.matches("\\d+");
     }
     
     private boolean isCertificateTrusted(X509Certificate certificate) {
@@ -675,7 +715,7 @@ public class AdvancedSecurityManager {
     // Helper classes
     
     public static class MfaConfiguration {
-        private final String type; // TOTP, SMS, EMAIL
+        private final String type; // TOTP
         private final boolean enabled;
         private final String secret;
         
@@ -688,6 +728,9 @@ public class AdvancedSecurityManager {
         public String getType() { return type; }
         public boolean isEnabled() { return enabled; }
         public String getSecret() { return secret; }
+    }
+    
+    private record UserKey(String tenantId, String username) {
     }
     
     private static class JwtClaims {

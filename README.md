@@ -94,7 +94,7 @@
 **Enterprise-grade** security with comprehensive authentication and authorization.
 
 **Security Architecture:**
-- 🔐 **Multi-Factor Authentication (MFA)** - TOTP, SMS, Email, Hardware Keys, Backup Codes
+- 🔐 **Multi-Factor Authentication (MFA)** - TOTP (authenticator apps)
 - 📋 **Certificate-Based Authentication (mTLS)** - X.509 validation, CRL/OCSP, Custom CA
 - 🎫 **JWT Token Management** - HS256 verification with one secret per tenant (`setJwtSecret`, at least 32 bytes)
 - �️ **Role-Based Access Control (RBAC)** - Fine-grained permissions, role hierarchies
@@ -491,7 +491,7 @@ public class EnterpriseA2ABridge {
 ## 📊 Enterprise Production Features
 
 ### 🔒 Advanced Enterprise Security
-- **Multi-Factor Authentication (MFA)** - TOTP, SMS, Email, Hardware Keys, Backup Codes
+- **Multi-Factor Authentication (MFA)** - TOTP (authenticator apps)
 - **Certificate-Based mTLS** - X.509 validation, CRL/OCSP, Custom CA, Smart Card integration
 - **JWT Token Management** - Standards compliance, per-tenant signing, OAuth2/OIDC integration
 - **Role-Based Access Control (RBAC)** - Fine-grained permissions, role hierarchies, dynamic policies

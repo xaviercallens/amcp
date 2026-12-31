@@ -8,11 +8,8 @@ The **Advanced Security Suite** provides enterprise-grade security for AMCP v1.5
 
 ### 🔐 Multi-Factor Authentication (MFA)
 - **TOTP Support** - Time-based One-Time Password authentication
-- **SMS Integration** - SMS-based verification codes  
-- **Email Tokens** - Email-delivered authentication tokens
-- **Hardware Keys** - FIDO2/WebAuthn compatible security keys
-- **Backup Codes** - Recovery codes for account access
-- **Configurable Policies** - Flexible MFA enforcement rules
+- **Configurable Policies** - `requireMfa(true)` refuses users without MFA
+- SMS, e-mail, hardware keys and backup codes are not implemented; `configureMfa` refuses them
 
 ### 📋 Certificate-Based Authentication (mTLS)
 - **X.509 Certificate Validation** - Complete certificate chain verification
@@ -109,9 +106,12 @@ securityManager.setUserPermissions("john.doe", Map.of(
 ### Password Authentication with MFA
 
 ```java
+// Once: create the account. Only a salted hash is kept, in memory
+securityManager.setUserPassword("admin", initialPassword, "tenant-1");
+
 // Step 1: Initial authentication
 CompletableFuture<AuthenticationResult> authFuture = 
-    securityManager.authenticate("admin", "SecurePassword123", "tenant-1");
+    securityManager.authenticate("admin", password, "tenant-1");
 
 AuthenticationResult result = authFuture.get();
 
@@ -119,7 +119,7 @@ if (result.isMfaRequired()) {
     // Step 2: Complete MFA challenge
     String challengeId = result.getMfaChallengeId();
     CompletableFuture<AuthenticationResult> mfaFuture = 
-        securityManager.completeMfaAuthentication(challengeId, "123456", "tenant-1");
+        securityManager.completeMfaAuthentication(challengeId, codeFromApp, "tenant-1");
     
     AuthenticationResult mfaResult = mfaFuture.get();
     if (mfaResult.isSuccess()) {
@@ -340,13 +340,8 @@ SecurityConfiguration config = SecurityConfiguration.builder()
 ```java
 // Configure TOTP MFA for user
 AdvancedSecurityManager.MfaConfiguration totpConfig = 
-    new AdvancedSecurityManager.MfaConfiguration("TOTP", true, generateTotpSecret());
+    new AdvancedSecurityManager.MfaConfiguration("TOTP", true, Totp.newSecret());
 securityManager.configureMfa("admin", totpConfig);
-
-// Configure SMS MFA for user  
-AdvancedSecurityManager.MfaConfiguration smsConfig = 
-    new AdvancedSecurityManager.MfaConfiguration("SMS", true, "+1234567890");
-securityManager.configureMfa("user", smsConfig);
 ```
 
 ### Certificate Configuration
