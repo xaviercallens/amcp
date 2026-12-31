@@ -95,17 +95,17 @@
 
 **Security Architecture:**
 - 🔐 **Multi-Factor Authentication (MFA)** - TOTP (authenticator apps)
-- 📋 **Certificate-Based Authentication (mTLS)** - X.509 validation, CRL/OCSP, Custom CA
+- 📋 **Certificate-Based Authentication (mTLS)** - X.509 dates and key usage, signature by a certificate added with `addTrustedCertificate`; no revocation check
 - 🎫 **JWT Token Management** - HS256 verification with one secret per tenant (`setJwtSecret`, at least 32 bytes)
-- �️ **Role-Based Access Control (RBAC)** - Fine-grained permissions, role hierarchies
-- 📊 **Security Audit & Compliance** - Comprehensive logging, SIEM integration, compliance reports
-- ⏰ **Advanced Session Management** - Configurable timeouts, concurrent session limits
+- �️ **Role-Based Access Control (RBAC)** - Permissions per resource and action
+- 📊 **Security Audit & Compliance** - Security events logged as text or JSON
+- ⏰ **Session Management** - Session and idle timeouts
 
 ```java
 // Example enterprise security implementation
 AdvancedSecurityManager securityManager = new AdvancedSecurityManager(config);
 AuthenticationResult result = securityManager.authenticate(username, password, tenantId).get();
-SecurityContext context = securityManager.createSecurityContext(result.getUser(), tenantId);
+SecurityContext context = result.getSecurityContext();
 ```
 
 ## 🏗️ Enterprise Architecture
@@ -492,11 +492,11 @@ public class EnterpriseA2ABridge {
 
 ### 🔒 Advanced Enterprise Security
 - **Multi-Factor Authentication (MFA)** - TOTP (authenticator apps)
-- **Certificate-Based mTLS** - X.509 validation, CRL/OCSP, Custom CA, Smart Card integration
-- **JWT Token Management** - Standards compliance, per-tenant signing, OAuth2/OIDC integration
-- **Role-Based Access Control (RBAC)** - Fine-grained permissions, role hierarchies, dynamic policies
-- **Security Audit & Compliance** - Comprehensive logging, SIEM integration, compliance reporting
-- **Advanced Session Management** - Configurable timeouts, concurrent session limits, cross-device tracking
+- **Certificate-Based mTLS** - X.509 dates and key usage, trusted certificates; no revocation check
+- **JWT Token Management** - HS256 verification with one secret per tenant
+- **Role-Based Access Control (RBAC)** - Permissions per resource and action, policies added with `addAccessPolicy`
+- **Security Audit & Compliance** - Security events logged as text or JSON
+- **Session Management** - Session and idle timeouts
 
 ### 📈 Comprehensive Enterprise Observability
 - **Custom Prometheus Metrics** - Agent performance, migration stats, event throughput, error rates
@@ -519,28 +519,18 @@ public class EnterpriseA2ABridge {
 - **Performance Benchmarking** - Load testing, stress testing, capacity planning
 - **Security Validation** - Vulnerability scanning, penetration testing, compliance checks
 - **Chaos Engineering** - Fault injection, resilience testing, disaster recovery validation
-- **Code Quality Gates** - SpotBugs, Checkstyle, PMD analysis
+- **Code Quality** - SpotBugs, Checkstyle and PMD declared in the Maven profile `quality`; CI does not run them
 
 ## 🧪 Enterprise Testing & Validation
 
-AMCP v1.5 Enterprise Edition includes the most comprehensive testing framework in the industry:
-
 ```bash
-# Enterprise test suite with all features
-mvn clean test -P enterprise-tests
+# What CI runs
+mvn -pl core,connectors test
 
-# Individual test categories
-mvn test -P unit-tests          # Unit tests
-mvn test -P integration         # Integration tests with TestContainers
-mvn test -P performance         # Performance benchmarks and load testing
-mvn test -P security           # Security validation and penetration testing
-mvn test -P chaos-engineering  # Chaos engineering and fault injection
-mvn test -P quality           # Code quality (SpotBugs, Checkstyle, PMD)
-
-# Generate comprehensive reports
-mvn site                      # Complete test and quality reports
-mvn jacoco:report            # Code coverage analysis
-mvn spotbugs:gui             # Security vulnerability analysis
+# Maven profiles defined in pom.xml, not run by CI
+mvn verify -P integration       # Integration tests (failsafe)
+mvn verify -P enterprise-tests  # Unit and integration tests, coverage threshold, SpotBugs, OWASP check
+mvn verify -P quality           # SpotBugs, Checkstyle, PMD; needs a checkstyle.xml, which is not in the repository
 ```
 
 ### 🏗️ TestContainers Enterprise Integration
@@ -884,14 +874,13 @@ We welcome enterprise contributions and partnerships! Please see [CONTRIBUTING.m
 1. Fork the enterprise repository
 2. Create a feature branch: `git checkout -b feature/enterprise-feature`
 3. Implement enterprise capabilities with comprehensive testing
-4. Ensure all enterprise quality gates pass: `mvn clean test -P enterprise-tests`
+4. Ensure the tests pass: `mvn -pl core,connectors test`
 5. Submit a pull request with enterprise documentation
 
 ### 📊 **Enterprise Code Quality Standards**
 - **Enterprise security review** for all security-related changes
 - **Performance benchmarking** for any performance-critical features
 - **Comprehensive documentation** including enterprise use cases
-- **All commits must be signed** with enterprise certificate
 
 ### 🏆 **Enterprise Recognition Program**
 - **Enterprise Contributor** - Significant enterprise feature contributions

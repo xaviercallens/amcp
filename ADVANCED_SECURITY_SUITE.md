@@ -2,7 +2,7 @@
 
 ## 🔒 Overview
 
-The **Advanced Security Suite** provides enterprise-grade security for AMCP v1.5 Enterprise Edition, delivering comprehensive authentication, authorization, and audit capabilities with industry-standard protocols and best practices.
+The **Advanced Security Suite** authenticates users (password, TOTP, X.509 certificate, JWT), checks permissions and logs security events. This page describes what the code does; the end of the next section lists what it does not do.
 
 ## ✨ Enterprise Security Features
 
@@ -12,67 +12,33 @@ The **Advanced Security Suite** provides enterprise-grade security for AMCP v1.5
 - SMS, e-mail, hardware keys and backup codes are not implemented; `configureMfa` refuses them
 
 ### 📋 Certificate-Based Authentication (mTLS)
-- **X.509 Certificate Validation** - Complete certificate chain verification
-- **Certificate Revocation** - CRL and OCSP support for revocation checking
-- **Custom CA Support** - Private Certificate Authority integration
-- **Key Usage Validation** - Proper key usage and extended key usage checking
-- **Certificate Mapping** - Dynamic certificate-to-user mapping
-- **Smart Card Integration** - PKI smart card authentication support
+- **Dates and key usage** of the certificate are checked, and required extensions if you list them
+- **Trust** - the certificate must be signed by a key added with `addTrustedCertificate`. Intermediate authorities are not followed
+- **Certificate mapping** - `mapCertificateToUser` ties a certificate to a user by its serial number alone, which two authorities can both use
 
 ### 🎫 JWT Token Management
-- **Standards Compliance** - Full JWT/JWS/JWE specification support
-- **Per-Tenant Signing** - Tenant-specific JWT signing keys
-- **Claims Processing** - Rich claims extraction and validation
-- **Token Refresh** - Automatic token refresh and rotation
-- **OAuth2/OIDC Integration** - Industry-standard protocol support
-- **Audience Validation** - Multi-audience token validation
+- **HS256 only**, with one secret of at least 32 bytes per tenant
+- **Checked claims** - expiry, subject, issuer, audience `amcp`, and `tenant_id`
+- **Roles and permissions** are read from the claims `roles` (a list of strings) and `permissions` (an object)
 
 ### 🛡️ Role-Based Access Control (RBAC)
-- **Fine-Grained Permissions** - Resource and action-specific permissions
-- **Role Hierarchies** - Inherited permissions from parent roles
-- **Dynamic Policies** - Runtime policy evaluation and enforcement
-- **Tenant Isolation** - Multi-tenant security boundaries
-- **Resource-Based Access** - Context-aware authorization decisions
-- **Policy Templates** - Pre-defined security policy templates
+- **Permissions** per resource and action (`resource:action`)
+- **Policies** - `addAccessPolicy` adds a condition that every authorization must meet
+- Roles and permissions follow the user name in every tenant. Passwords and MFA settings belong to one tenant
 
-### 📊 Security Audit & Compliance
-- **Comprehensive Logging** - All security events logged with context
-- **Structured Formats** - JSON and text-based log formats
-- **Real-Time Monitoring** - Live security event streaming
-- **Compliance Reports** - Automated compliance reporting
-- **SIEM Integration** - Security Information and Event Management ready
-- **Threat Detection** - Anomaly detection and alerting
+### 📊 Security Audit
+- **Logging** - security events are logged as text or JSON, through an asynchronous queue
 
-### ⏰ Advanced Session Management
-- **Session Timeouts** - Configurable session and idle timeouts
-- **Concurrent Sessions** - Multi-session management and limits
-- **Session Persistence** - Distributed session storage support
-- **Grace Periods** - Configurable session extension policies
-- **Device Tracking** - Device fingerprinting and recognition
-- **Geographic Restrictions** - Location-based access controls
+### ⏰ Session Management
+- **Session timeouts** - absolute and idle
 
-## 🏗️ Security Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                Advanced Security Suite                          │
-├─────────────────────────────────────────────────────────────────┤
-│  Authentication    │  Authorization   │  Audit        │  Session │
-│  - Password/MFA    │  - RBAC          │  - Logging    │  - Mgmt   │
-│  - Certificate    │  - Policies      │  - Monitoring │  - Timeout│
-│  - JWT/OAuth2     │  - Permissions   │  - Compliance │  - Cleanup│
-├─────────────────────────────────────────────────────────────────┤
-│               Security Context & Policy Engine                  │
-│  - Principal Management    │  - Dynamic Policy Evaluation       │
-│  - Role Resolution        │  - Resource-based Authorization     │
-│  - Permission Calculation │  - Multi-tenant Isolation          │
-├─────────────────────────────────────────────────────────────────┤
-│                    Security Infrastructure                      │
-│  Certificate Store │  JWT Key Store   │  Audit Queue  │  Metrics │
-│  - Trusted CAs     │  - Signing Keys  │  - Async Log  │  - Stats  │
-│  - CRL/OCSP       │  - Validation    │  - Structured │  - Health │
-└─────────────────────────────────────────────────────────────────┘
-```
+### 🚧 Not implemented
+- Certificates: revocation (CRL/OCSP; `checkRevocation = true` reports "not revoked" without checking), full chain validation, smart cards
+- JWT: issuing, refresh and rotation, algorithms other than HS256, encrypted tokens. `AdvancedSecurityManager` does not use OAuth2/OIDC
+- Accounts, sessions and settings are kept in memory: lost at restart, not shared between servers
+- Role hierarchies, policy templates, limits on concurrent sessions, device tracking, geographic restrictions
+- SIEM connectors, compliance reports, threat detection
+- `maxConcurrentSessions`, `auditEnabled`, `certificateAuthEnabled` and `jwtExpiration` are accepted by the configuration, but nothing applies them
 
 ## 📚 API Documentation
 
@@ -84,9 +50,6 @@ SecurityConfiguration config = SecurityConfiguration.builder()
     .defaultSessionTimeout(3600) // 1 hour
     .maxIdleTime(900) // 15 minutes
     .requireMfa(true)
-    .auditEnabled(true)
-    .certificateAuthEnabled(true)
-    .jwtExpiration(1800) // 30 minutes
     .build();
 
 // Initialize Advanced Security Manager
@@ -151,7 +114,7 @@ if (result.isSuccess()) {
 CertificateValidator validator = new CertificateValidator(
     Set.of("digitalSignature", "keyEncipherment", "clientAuth"), // allowed key usage
     Set.of("2.5.29.37"), // required extended key usage OID
-    true, // check revocation
+    false, // revocation checking is not implemented
     300 // clock skew tolerance (5 minutes)
 );
 ```
@@ -160,7 +123,8 @@ CertificateValidator validator = new CertificateValidator(
 
 ```java
 // Configure JWT authentication
-securityManager.setJwtSecret("tenant-1", "your-secret-key-here");
+// jwtSecret: at least 32 random bytes, read from your secret store, never written in the code
+securityManager.setJwtSecret("tenant-1", jwtSecret);
 
 // Authenticate with JWT token
 String jwtToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...";
@@ -275,11 +239,6 @@ securityManager.addAccessPolicy("session_security", context -> {
 ### Session Management
 
 ```java
-// Configure session timeouts per role
-securityManager.setSessionTimeout("USER", 1800L); // 30 minutes
-securityManager.setSessionTimeout("ADMIN", 3600L); // 1 hour
-securityManager.setSessionTimeout("SERVICE", 7200L); // 2 hours
-
 // Manage sessions
 SecurityContext context = securityManager.getSecurityContext(sessionId).orElse(null);
 if (context != null) {
@@ -314,11 +273,9 @@ SecurityConfiguration config = SecurityConfiguration.builder()
     // Session settings
     .defaultSessionTimeout(3600) // 1 hour default
     .maxIdleTime(1800) // 30 minutes max idle
-    .maxConcurrentSessions(5) // Max 5 concurrent sessions per user
     
     // Authentication settings
     .requireMfa(true) // Require MFA for all users
-    .certificateAuthEnabled(true) // Enable certificate authentication
     .passwordMinLength(12) // Minimum password length
     .passwordComplexityRequired(true) // Require complex passwords
     
@@ -328,10 +285,6 @@ SecurityConfiguration config = SecurityConfiguration.builder()
     
     // JWT settings
     .jwtIssuer("amcp-security") // JWT issuer
-    .jwtExpiration(1800) // 30 minute JWT expiration
-    
-    // Audit settings
-    .auditEnabled(true) // Enable comprehensive auditing
     .build();
 ```
 
@@ -341,7 +294,7 @@ SecurityConfiguration config = SecurityConfiguration.builder()
 // Configure TOTP MFA for user
 AdvancedSecurityManager.MfaConfiguration totpConfig = 
     new AdvancedSecurityManager.MfaConfiguration("TOTP", true, Totp.newSecret());
-securityManager.configureMfa("admin", totpConfig);
+securityManager.configureMfa("admin", totpConfig, "tenant-1");
 ```
 
 ### Certificate Configuration
@@ -359,39 +312,9 @@ securityManager.mapCertificateToUser(userCert, "john.doe");
 CertificateValidator validator = new CertificateValidator(
     Set.of("digitalSignature", "keyEncipherment"), // Required key usages
     Set.of("2.5.29.37"), // Required extensions (Extended Key Usage)
-    true, // Enable revocation checking
+    false, // Revocation checking is not implemented
     300 // Clock skew tolerance (5 minutes)
 );
-```
-
-### Application Properties
-
-```properties
-# AMCP Advanced Security Configuration
-amcp.security.session.timeout=3600
-amcp.security.session.max-idle=1800
-amcp.security.session.max-concurrent=5
-
-# Authentication
-amcp.security.auth.mfa.required=true
-amcp.security.auth.certificate.enabled=true
-amcp.security.auth.password.min-length=12
-amcp.security.auth.password.complexity=true
-
-# JWT Configuration
-amcp.security.jwt.issuer=amcp-security
-amcp.security.jwt.expiration=1800
-amcp.security.jwt.algorithm=HS256
-
-# Audit Configuration
-amcp.security.audit.enabled=true
-amcp.security.audit.structured-logging=true
-amcp.security.audit.queue-size=10000
-
-# Certificate Settings
-amcp.security.certificate.validation.crl-check=true
-amcp.security.certificate.validation.ocsp-check=true
-amcp.security.certificate.clock-skew-tolerance=300
 ```
 
 ## 🔒 Security Best Practices
@@ -407,8 +330,6 @@ amcp.security.certificate.clock-skew-tolerance=300
 2. **Multi-Factor Authentication**
    - Enable MFA for all administrative accounts
    - Use TOTP applications (Google Authenticator, Authy)
-   - Provide backup recovery codes
-   - Consider hardware security keys for high-privilege accounts
 
 3. **Certificate Management**
    - Use strong key sizes (RSA 2048+ or ECC P-256+)
@@ -477,13 +398,11 @@ System.out.println("Active Policies: " + stats.getTotalPolicies());
 ### Health Checks
 
 ```java
-// Security manager health check
-boolean securityHealthy = securityManager.isHealthy();
+// Audit logger health check
 boolean auditHealthy = auditLogger.isHealthy();
 
 // Detailed health information
 Map<String, Object> healthInfo = Map.of(
-    "security_manager", securityHealthy,
     "audit_logger", auditHealthy,
     "active_sessions", stats.getActiveSessions(),
     "queue_size", auditLogger.getQueueSize()
@@ -518,6 +437,7 @@ Map<String, Object> healthInfo = Map.of(
 @Test
 public void testPasswordAuthentication() {
     AdvancedSecurityManager security = new AdvancedSecurityManager(testConfig());
+    security.setUserPassword("testuser", "SecurePass123", "tenant-1");
     
     // Test successful authentication
     AuthenticationResult result = security.authenticate(
@@ -546,22 +466,6 @@ public void testRbacAuthorization() {
     assertFalse(context.hasPermission("admin:access"));
 }
 ```
-
-### Integration Testing
-
-- **Authentication Providers** - Test integration with LDAP, Active Directory
-- **Certificate Authorities** - Validate certificate chain processing
-- **JWT Providers** - Test OAuth2/OIDC integration
-- **Audit Systems** - Verify SIEM integration
-- **Session Stores** - Test distributed session management
-
-### Performance Testing
-
-- **Authentication Throughput** - 1000+ authentications/second
-- **Authorization Latency** - <5ms authorization decisions
-- **Session Scaling** - 10,000+ concurrent sessions
-- **Audit Performance** - 5000+ audit entries/second
-- **Memory Usage** - <500MB for 10,000 active sessions
 
 ## 🚨 Security Incident Response
 
@@ -601,37 +505,3 @@ public void testRbacAuthorization() {
    - Update security policies
    - Patch vulnerabilities
    - Restore normal operations
-
-## 📋 Compliance and Standards
-
-### Supported Standards
-
-- **NIST Cybersecurity Framework** - Complete implementation
-- **ISO 27001** - Information security management
-- **SOC 2 Type II** - Security and availability controls
-- **GDPR** - Data protection and privacy compliance
-- **HIPAA** - Healthcare information security (when applicable)
-- **PCI DSS** - Payment card industry standards (when applicable)
-
-### Audit Reports
-
-```java
-// Generate compliance report
-ComplianceReport report = securityManager.generateComplianceReport();
-
-System.out.println("Compliance Status:");
-System.out.println("=================");
-report.getStandards().forEach((standard, status) -> {
-    System.out.println(standard + ": " + status);
-});
-
-// Export audit trail
-List<SecurityAuditEntry> auditTrail = securityManager.getAuditTrail(
-    Instant.now().minusDays(30), // Last 30 days
-    Instant.now()
-);
-```
-
----
-
-*The Advanced Security Suite provides enterprise-grade security while maintaining the flexibility and performance characteristics of the AMCP framework.*

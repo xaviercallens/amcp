@@ -4,8 +4,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
 
@@ -136,15 +139,86 @@ class PasswordAuthenticationTest {
     }
     
     @Test
+    void parallelCallsWithTheRightCodeDoNotLockTheUserOut() throws Exception {
+        manager.shutdown();
+        manager = new AdvancedSecurityManager(SecurityConfiguration.builder().maxFailedAttempts(1).build());
+        manager.setUserPassword("alice", PASSWORD, TENANT);
+        String secret = enrolAlice();
+        AuthenticationResult challenge = login("alice", PASSWORD, TENANT);
+        String code = Totp.code(secret, Instant.now());
+        
+        List<CompletableFuture<AuthenticationResult>> calls;
+        synchronized (onlyAccount()) {
+            // Every call reads the pending challenge, then waits for this lock.
+            calls = IntStream.range(0, 8)
+                .mapToObj(i -> manager.completeMfaAuthentication(challenge.getMfaChallengeId(), code, TENANT)).toList();
+            Thread.sleep(300);
+        }
+        
+        assertEquals(1, calls.stream().filter(call -> call.join().isSuccess()).count());
+        assertTrue(login("alice", PASSWORD, TENANT).isMfaRequired());
+    }
+    
+    @Test
+    void mfaOfOneTenantDoesNotTouchTheSameNameInAnother() throws Exception {
+        manager.setUserPassword("alice", PASSWORD, "tenant-b");
+        String secret = enrolAlice();
+        
+        assertTrue(login("alice", PASSWORD, "tenant-b").isSuccess());
+        manager.configureMfa("alice", new AdvancedSecurityManager.MfaConfiguration("TOTP", false, null), "tenant-b");
+        AuthenticationResult challenge = login("alice", PASSWORD, TENANT);
+        assertTrue(challenge.isMfaRequired());
+        assertTrue(complete(challenge, Totp.code(secret, Instant.now()), TENANT).isSuccess());
+    }
+    
+    /** A lock held during the slow hash would make parallel logins slower for one kind of user, and tell who exists. */
+    @Test
+    void theHashIsComputedOutsideTheLockOfTheAccount() throws Exception {
+        PasswordAccount account = new PasswordAccount(PASSWORD, 3, 300);
+        Thread login = new Thread(() -> account.checkPassword(PASSWORD, Instant.now()));
+        synchronized (account) {
+            login.start();
+            boolean hashed = false;
+            for (int i = 0; i < 1000 && login.getState() != Thread.State.BLOCKED; i++) {
+                hashed |= Arrays.stream(login.getStackTrace()).anyMatch(frame -> frame.getMethodName().equals("hash"));
+                Thread.sleep(5);
+            }
+            assertTrue(hashed, "the hash ran while another thread held the lock");
+        }
+        login.join();
+        assertFalse(PasswordAccount.refuseUnknownUser(PASSWORD));
+    }
+    
+    @Test
+    void parallelGuessesDoNotGetPastTheLimit() {
+        PasswordAccount account = new PasswordAccount(PASSWORD, 3, 300);
+        Instant now = Instant.now();
+        
+        IntStream.range(0, 3).parallel().forEach(i -> assertFalse(account.checkPassword("Wrong-Horse-" + i, now)));
+        assertFalse(account.checkPassword(PASSWORD, now));
+    }
+    
+    @Test
     void refusesMfaThatCannotBeVerified() {
         for (String type : List.of("SMS", "EMAIL")) {
             assertThrows(IllegalArgumentException.class, () -> manager.configureMfa("alice",
-                new AdvancedSecurityManager.MfaConfiguration(type, true, Totp.newSecret())));
+                new AdvancedSecurityManager.MfaConfiguration(type, true, Totp.newSecret()), TENANT));
         }
         for (String secret : List.of("", "DEMO_SECRET_KEY", "MFRGG")) {
             assertThrows(IllegalArgumentException.class, () -> manager.configureMfa("alice",
-                new AdvancedSecurityManager.MfaConfiguration("TOTP", true, secret)), secret);
+                new AdvancedSecurityManager.MfaConfiguration("TOTP", true, secret), TENANT), secret);
         }
+    }
+    
+    @Test
+    void refusesMissingArguments() throws Exception {
+        AdvancedSecurityManager.MfaConfiguration mfa = new AdvancedSecurityManager.MfaConfiguration("TOTP", true, Totp.newSecret());
+        assertThrows(IllegalArgumentException.class, () -> manager.configureMfa(null, mfa, TENANT));
+        assertThrows(IllegalArgumentException.class, () -> manager.configureMfa("alice", mfa, null));
+        assertThrows(IllegalArgumentException.class, () -> manager.configureMfa("alice", null, TENANT));
+        assertRefused(login(null, PASSWORD, TENANT));
+        assertRefused(login("alice", PASSWORD, null));
+        assertRefused(manager.completeMfaAuthentication(null, null, null).get());
     }
     
     @Test
@@ -172,9 +246,15 @@ class PasswordAuthenticationTest {
         assertNotEquals(Totp.newSecret(), Totp.newSecret());
     }
     
+    private Object onlyAccount() throws ReflectiveOperationException {
+        Field accounts = AdvancedSecurityManager.class.getDeclaredField("accounts");
+        accounts.setAccessible(true);
+        return ((Map<?, ?>) accounts.get(manager)).values().iterator().next();
+    }
+    
     private String enrolAlice() {
         String secret = Totp.newSecret();
-        manager.configureMfa("alice", new AdvancedSecurityManager.MfaConfiguration("TOTP", true, secret));
+        manager.configureMfa("alice", new AdvancedSecurityManager.MfaConfiguration("TOTP", true, secret), TENANT);
         return secret;
     }
     

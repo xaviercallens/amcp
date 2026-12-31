@@ -121,7 +121,7 @@ public class AdvancedSecurityDemo {
         // Configure MFA for admin user (TOTP)
         AdvancedSecurityManager.MfaConfiguration adminMfa = 
             new AdvancedSecurityManager.MfaConfiguration("TOTP", true, adminTotpSecret);
-        securityManager.configureMfa("admin", adminMfa);
+        securityManager.configureMfa("admin", adminMfa, "tenant-1");
         
         System.out.println("✅ Configured MFA for admin user (TOTP)");
     }

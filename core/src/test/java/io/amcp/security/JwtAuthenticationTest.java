@@ -157,6 +157,34 @@ class JwtAuthenticationTest {
     @Test
     void refusesShortSecret() {
         assertThrows(IllegalArgumentException.class, () -> manager.setJwtSecret(TENANT, "x".repeat(31)));
+        assertThrows(IllegalArgumentException.class, () -> manager.setJwtSecret(TENANT, null));
+        assertThrows(IllegalArgumentException.class, () -> manager.setJwtSecret(null, SECRET));
+    }
+    
+    @Test
+    void nullRolesAndPermissionsGrantNothing() throws Exception {
+        JwtClaims claims = claims();
+        claims.setClaim("roles", null);
+        claims.setClaim("permissions", null);
+        
+        AuthenticationResult result = authenticate(sign(claims, SECRET));
+        assertTrue(result.isSuccess());
+        assertTrue(result.getSecurityContext().getRoles().isEmpty());
+        assertTrue(result.getSecurityContext().getPermissions().isEmpty());
+    }
+    
+    @Test
+    void refusesRolesAndPermissionsOfAnotherShape() throws Exception {
+        for (Object roles : List.of("ADMIN", 7, List.of("USER", 7), Map.of("ADMIN", true))) {
+            JwtClaims claims = claims();
+            claims.setClaim("roles", roles);
+            assertRefused(sign(claims, SECRET));
+        }
+        for (Object permissions : List.of("event:publish", List.of("event:publish"))) {
+            JwtClaims claims = claims();
+            claims.setClaim("permissions", permissions);
+            assertRefused(sign(claims, SECRET));
+        }
     }
     
     private AuthenticationResult authenticate(String token) throws Exception {
