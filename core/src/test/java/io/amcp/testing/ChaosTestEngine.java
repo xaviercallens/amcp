@@ -228,11 +228,11 @@ public class ChaosTestEngine {
             
             // Setup receiver
             CountDownLatch receiveLatch = new CountDownLatch(100);
-            eventBroker.subscribe("packetloss.**", event -> {
+            eventBroker.subscribe(TestSubscriber.of(event -> {
                 receivedEvents.incrementAndGet();
                 receiveLatch.countDown();
                 return CompletableFuture.completedFuture(null);
-            });
+            }), "packetloss.**");
             
             CompletableFuture<Void> testTask = CompletableFuture.runAsync(() -> {
                 for (int i = 0; i < 100; i++) {

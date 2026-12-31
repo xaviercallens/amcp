@@ -181,9 +181,9 @@ public class PerformanceBenchmark {
             Object latenciesLock = new Object();
             
             // Setup subscription to measure latency
-            eventBroker.subscribe("latency.**", event -> {
+            eventBroker.subscribe(TestSubscriber.of(event -> {
                 long receiveTime = System.nanoTime();
-                String timestampStr = event.getMetadata().get("timestamp");
+                String timestampStr = event.getMetadata("timestamp", String.class);
                 if (timestampStr != null) {
                     long sendTime = Long.parseLong(timestampStr);
                     long latencyNanos = receiveTime - sendTime;
@@ -194,7 +194,7 @@ public class PerformanceBenchmark {
                 }
                 completionLatch.countDown();
                 return CompletableFuture.completedFuture(null);
-            });
+            }), "latency.**");
             
             // Start concurrent senders
             CompletableFuture<?>[] senderFutures = new CompletableFuture[concurrentSenders];
@@ -268,8 +268,6 @@ public class PerformanceBenchmark {
             logger.severe("Latency benchmark failed: " + e.getMessage());
             return false;
         }
-        
-        return false;
     }
     
     /**
@@ -286,11 +284,11 @@ public class PerformanceBenchmark {
             CountDownLatch completionLatch = new CountDownLatch(totalEvents);
             
             // Setup subscription
-            eventBroker.subscribe("scalability.**", event -> {
+            eventBroker.subscribe(TestSubscriber.of(event -> {
                 eventsReceived.incrementAndGet();
                 completionLatch.countDown();
                 return CompletableFuture.completedFuture(null);
-            });
+            }), "scalability.**");
             
             Instant startTime = Instant.now();
             
@@ -372,11 +370,11 @@ public class PerformanceBenchmark {
             // Setup subscriptions for all topics
             for (int t = 0; t < numberOfTopics; t++) {
                 final int topicId = t;
-                eventBroker.subscribe("topic" + topicId + ".**", event -> {
+                eventBroker.subscribe(TestSubscriber.of(event -> {
                     eventsReceived.incrementAndGet();
                     completionLatch.countDown();
                     return CompletableFuture.completedFuture(null);
-                });
+                }), "topic" + topicId + ".**");
             }
             
             Instant startTime = Instant.now();
@@ -451,10 +449,10 @@ public class PerformanceBenchmark {
             AtomicInteger errors = new AtomicInteger(0);
             
             // Setup subscription
-            eventBroker.subscribe("sustained.**", event -> {
+            eventBroker.subscribe(TestSubscriber.of(event -> {
                 eventsReceived.incrementAndGet();
                 return CompletableFuture.completedFuture(null);
-            });
+            }), "sustained.**");
             
             Instant startTime = Instant.now();
             Instant endTime = startTime.plus(duration);
@@ -529,10 +527,10 @@ public class PerformanceBenchmark {
             AtomicLong totalEventsReceived = new AtomicLong(0);
             
             // Setup subscription
-            eventBroker.subscribe("spike.**", event -> {
+            eventBroker.subscribe(TestSubscriber.of(event -> {
                 totalEventsReceived.incrementAndGet();
                 return CompletableFuture.completedFuture(null);
-            });
+            }), "spike.**");
             
             // Generate traffic spike - 5000 events in 1 second
             int spikeEvents = 5000;
@@ -615,11 +613,11 @@ public class PerformanceBenchmark {
             AtomicInteger received = new AtomicInteger(0);
             CountDownLatch completionLatch = new CountDownLatch(largeEvents);
             
-            eventBroker.subscribe("memory.**", event -> {
+            eventBroker.subscribe(TestSubscriber.of(event -> {
                 received.incrementAndGet();
                 completionLatch.countDown();
                 return CompletableFuture.completedFuture(null);
-            });
+            }), "memory.**");
             
             // Create large payloads
             StringBuilder largePayload = new StringBuilder();

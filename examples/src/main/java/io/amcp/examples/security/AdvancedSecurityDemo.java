@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class AdvancedSecurityDemo {
     
+    private final String adminTotpSecret = Totp.newSecret();
     private AdvancedSecurityManager securityManager;
     
     public void runDemo() {
@@ -84,6 +85,9 @@ public class AdvancedSecurityDemo {
     }
     
     private void setupDemoUsers() {
+        securityManager.setUserPassword("admin", "AdminPass123", "tenant-1");
+        securityManager.setUserPassword("john.doe", "SecurePass123", "tenant-1");
+        
         // Admin user
         securityManager.setUserRoles("admin", Set.of("ADMIN", "USER"));
         securityManager.setUserPermissions("admin", Map.of(
@@ -116,8 +120,8 @@ public class AdvancedSecurityDemo {
     private void setupDemoMfa() {
         // Configure MFA for admin user (TOTP)
         AdvancedSecurityManager.MfaConfiguration adminMfa = 
-            new AdvancedSecurityManager.MfaConfiguration("TOTP", true, "DEMO_SECRET_KEY");
-        securityManager.configureMfa("admin", adminMfa);
+            new AdvancedSecurityManager.MfaConfiguration("TOTP", true, adminTotpSecret);
+        securityManager.configureMfa("admin", adminMfa, "tenant-1");
         
         System.out.println("✅ Configured MFA for admin user (TOTP)");
     }
@@ -180,7 +184,7 @@ public class AdvancedSecurityDemo {
             // Second step: complete MFA with code
             CompletableFuture<AuthenticationResult> mfaCompleteFuture = 
                 securityManager.completeMfaAuthentication(
-                    mfaResult.getMfaChallengeId(), "123456", "tenant-1");
+                    mfaResult.getMfaChallengeId(), Totp.code(adminTotpSecret, Instant.now()), "tenant-1");
             
             AuthenticationResult completeResult = mfaCompleteFuture.get(5, TimeUnit.SECONDS);
             if (completeResult.isSuccess()) {
@@ -432,7 +436,5 @@ public class AdvancedSecurityDemo {
         System.out.println("✅ Dynamic Policy Evaluation");
         System.out.println("✅ Advanced Session Management");
         System.out.println("✅ Security Monitoring & Statistics");
-        
-        System.out.println("\n🔐 Production-ready security framework for AMCP v1.5 Enterprise!");
-    }
+            }
 }

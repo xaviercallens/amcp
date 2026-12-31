@@ -2,16 +2,27 @@ package io.amcp.security;
 
 import io.amcp.core.AgentID;
 
+import org.jose4j.jwa.AlgorithmConstraints;
+import org.jose4j.jws.AlgorithmIdentifiers;
+import org.jose4j.jwt.MalformedClaimException;
+import org.jose4j.jwt.consumer.InvalidJwtException;
+import org.jose4j.jwt.consumer.JwtConsumer;
+import org.jose4j.jwt.consumer.JwtConsumerBuilder;
+import org.jose4j.keys.HmacKey;
+
+import java.nio.charset.StandardCharsets;
+import java.security.Key;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 
 /**
  * Advanced Security Manager for AMCP v1.5 Enterprise Edition
@@ -32,11 +43,18 @@ public class AdvancedSecurityManager {
     
     private static final Logger logger = Logger.getLogger(AdvancedSecurityManager.class.getName());
     
+    /** Audience that every accepted JWT must name. */
+    public static final String JWT_AUDIENCE = "amcp";
+    /** Claim that must hold the tenant the JWT was issued for. */
+    public static final String JWT_TENANT_CLAIM = "tenant_id";
+    /** HS256 needs a key at least as long as its 256-bit output. */
+    private static final int MIN_JWT_SECRET_BYTES = 32;
+    
     private final Map<String, SecurityContext> activeSessions;
     private final Map<String, Set<String>> userRoles;
     private final Map<String, Map<String, Object>> userPermissions;
     private final Map<String, X509Certificate> trustedCertificates;
-    private final Map<String, String> jwtSecrets; // Per tenant JWT secrets
+    private final Map<String, Key> jwtKeys; // Per tenant HS256 keys
     private final SecurityAuditLogger auditLogger;
     private final ScheduledExecutorService scheduler;
     private final SecurityConfiguration configuration;
@@ -46,8 +64,11 @@ public class AdvancedSecurityManager {
     private final Map<String, Long> sessionTimeouts; // Per role timeouts
     
     // Multi-factor authentication
-    private final Map<String, MfaConfiguration> mfaConfigurations;
-    private final Map<String, String> pendingMfaChallenges;
+    private final Map<UserKey, MfaConfiguration> mfaConfigurations;
+    private final Map<String, UserKey> pendingMfaChallenges;
+    
+    // Password authentication
+    private final Map<UserKey, PasswordAccount> accounts;
     
     // Certificate-based authentication
     private final CertificateValidator certificateValidator;
@@ -59,13 +80,16 @@ public class AdvancedSecurityManager {
         this.userRoles = new ConcurrentHashMap<>();
         this.userPermissions = new ConcurrentHashMap<>();
         this.trustedCertificates = new ConcurrentHashMap<>();
-        this.jwtSecrets = new ConcurrentHashMap<>();
+        this.jwtKeys = new ConcurrentHashMap<>();
         this.auditLogger = new SecurityAuditLogger();
-        this.scheduler = Executors.newScheduledThreadPool(2);
+        ScheduledThreadPoolExecutor pool = new ScheduledThreadPoolExecutor(2);
+        pool.setExecuteExistingDelayedTasksAfterShutdownPolicy(false); // shutdown() need not wait for the expiry of challenges
+        this.scheduler = pool;
         this.accessPolicies = new ConcurrentHashMap<>();
         this.sessionTimeouts = new ConcurrentHashMap<>();
         this.mfaConfigurations = new ConcurrentHashMap<>();
         this.pendingMfaChallenges = new ConcurrentHashMap<>();
+        this.accounts = new ConcurrentHashMap<>();
         this.certificateValidator = new CertificateValidator();
         this.certificateToUser = new ConcurrentHashMap<>();
         
@@ -77,6 +101,9 @@ public class AdvancedSecurityManager {
      * Authenticate user with username/password
      */
     public CompletableFuture<AuthenticationResult> authenticate(String username, String password, String tenantId) {
+        if (username == null || username.isBlank() || tenantId == null || tenantId.isBlank()) {
+            return CompletableFuture.completedFuture(AuthenticationResult.failure("Invalid credentials"));
+        }
         return CompletableFuture.supplyAsync(() -> {
             try {
                 SecurityAuditEntry.Builder auditBuilder = SecurityAuditEntry.builder()
@@ -86,8 +113,11 @@ public class AdvancedSecurityManager {
                     .resource("security/auth")
                     .timestamp(Instant.now());
                 
-                // Validate credentials (would integrate with actual auth provider)
-                boolean credentialsValid = validateCredentials(username, password, tenantId);
+                UserKey user = new UserKey(tenantId, username);
+                PasswordAccount account = accounts.get(user);
+                // An unknown user costs the same time as a wrong password, and gets the same answer.
+                boolean credentialsValid = account != null
+                    ? account.checkPassword(password, Instant.now()) : PasswordAccount.refuseUnknownUser(password);
                 
                 if (!credentialsValid) {
                     auditLogger.log(auditBuilder.success(false).errorMessage("Invalid credentials").build());
@@ -95,14 +125,20 @@ public class AdvancedSecurityManager {
                 }
                 
                 // Check if MFA is required
-                MfaConfiguration mfaConfig = mfaConfigurations.get(username);
+                MfaConfiguration mfaConfig = mfaConfigurations.get(user);
                 if (mfaConfig != null && mfaConfig.isEnabled()) {
-                    String challengeId = generateMfaChallenge(username, mfaConfig);
+                    String challengeId = generateMfaChallenge(user);
                     auditLogger.log(auditBuilder.success(true).metadata("mfa_challenge", challengeId).build());
                     return AuthenticationResult.mfaRequired(challengeId);
                 }
                 
+                if (configuration.isRequireMfa()) {
+                    auditLogger.log(auditBuilder.success(false).errorMessage("MFA required but not configured").build());
+                    return AuthenticationResult.failure("Invalid credentials");
+                }
+                
                 // Create security context
+                account.loginCompleted();
                 SecurityContext context = createSecurityContext(username, tenantId, "password");
                 String sessionId = context.getSessionId();
                 activeSessions.put(sessionId, context);
@@ -132,22 +168,27 @@ public class AdvancedSecurityManager {
     public CompletableFuture<AuthenticationResult> completeMfaAuthentication(
             String challengeId, String mfaCode, String tenantId) {
         return CompletableFuture.supplyAsync(() -> {
-            String username = pendingMfaChallenges.get(challengeId);
-            if (username == null) {
-                SecurityAuditEntry audit = SecurityAuditEntry.builder()
-                    .principalId("unknown")
-                    .tenantId(tenantId)
-                    .action("mfa_complete")
-                    .resource("security/mfa")
-                    .success(false)
-                    .errorMessage("Invalid challenge ID")
-                    .build();
-                auditLogger.log(audit);
-                return AuthenticationResult.failure("Invalid challenge");
+            UserKey user = challengeId == null ? null : pendingMfaChallenges.get(challengeId);
+            if (user == null || !user.tenantId().equals(tenantId)) {
+                return refuseChallenge(tenantId);
             }
             
-            MfaConfiguration mfaConfig = mfaConfigurations.get(username);
-            boolean mfaValid = validateMfaCode(username, mfaCode, mfaConfig);
+            String username = user.username();
+            PasswordAccount account = accounts.get(user);
+            MfaConfiguration mfaConfig = mfaConfigurations.get(user);
+            boolean mfaValid = false;
+            if (account != null && mfaConfig != null && mfaConfig.isEnabled()) {
+                byte[] secret = Totp.decodeSecret(mfaConfig.getSecret());
+                // One call at a time per account. A call that finds its challenge already used is not a wrong code:
+                // counting it would lock out a user whose client sent the right code several times.
+                synchronized (account) {
+                    if (!pendingMfaChallenges.containsKey(challengeId)) {
+                        return refuseChallenge(tenantId);
+                    }
+                    mfaValid = account.checkTotp(secret, mfaCode, Instant.now())
+                        && pendingMfaChallenges.remove(challengeId, user);
+                }
+            }
             
             SecurityAuditEntry.Builder auditBuilder = SecurityAuditEntry.builder()
                 .principalId(username)
@@ -161,10 +202,8 @@ public class AdvancedSecurityManager {
                 return AuthenticationResult.failure("Invalid MFA code");
             }
             
-            // Remove pending challenge
-            pendingMfaChallenges.remove(challengeId);
-            
             // Create security context
+            account.loginCompleted();
             SecurityContext context = createSecurityContext(username, tenantId, "mfa");
             String sessionId = context.getSessionId();
             activeSessions.put(sessionId, context);
@@ -239,7 +278,6 @@ public class AdvancedSecurityManager {
     public CompletableFuture<AuthenticationResult> authenticateWithJwt(String jwtToken, String tenantId) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                // Parse and validate JWT (simplified - would use proper JWT library)
                 JwtClaims claims = parseAndValidateJwt(jwtToken, tenantId);
                 
                 SecurityAuditEntry.Builder auditBuilder = SecurityAuditEntry.builder()
@@ -390,11 +428,61 @@ public class AdvancedSecurityManager {
     }
     
     /**
-     * Configure MFA for user
+     * Create a user of a tenant, or change their password. Only a salted hash is kept, in memory.
+     * Without this call the user cannot log in with a password.
+     *
+     * @throws IllegalArgumentException if the password does not meet the configured rules
      */
-    public void configureMfa(String username, MfaConfiguration config) {
-        mfaConfigurations.put(username, config);
-        logger.info("Configured MFA for user " + username + " type: " + config.getType());
+    public void setUserPassword(String username, String password, String tenantId) {
+        requireUserAndTenant(username, tenantId);
+        if (password == null || password.length() < configuration.getPasswordMinLength()
+                || password.length() > PasswordAccount.MAX_PASSWORD_LENGTH) {
+            throw new IllegalArgumentException("Password must have between " + configuration.getPasswordMinLength()
+                + " and " + PasswordAccount.MAX_PASSWORD_LENGTH + " characters");
+        }
+        if (configuration.isPasswordComplexityRequired() && !(password.chars().anyMatch(Character::isUpperCase)
+                && password.chars().anyMatch(Character::isLowerCase) && password.chars().anyMatch(Character::isDigit))) {
+            throw new IllegalArgumentException("Password must mix upper case, lower case and digits");
+        }
+        accounts.put(new UserKey(tenantId, username), newAccount(password));
+        logger.info("Set password for user " + username + " of tenant " + tenantId);
+    }
+    
+    /**
+     * Configure MFA for a user of a tenant. Only TOTP can be verified here: SMS and e-mail would need a provider that sends the code.
+     *
+     * @throws IllegalArgumentException if an argument is missing, the type is not TOTP or the secret is not valid Base32
+     */
+    public void configureMfa(String username, MfaConfiguration config, String tenantId) {
+        requireUserAndTenant(username, tenantId);
+        if (config == null) {
+            throw new IllegalArgumentException("MFA configuration is required");
+        }
+        if (config.isEnabled()) {
+            if (!"TOTP".equalsIgnoreCase(config.getType())) {
+                throw new IllegalArgumentException("Unsupported MFA type: " + config.getType());
+            }
+            Totp.decodeSecret(config.getSecret());
+        }
+        mfaConfigurations.put(new UserKey(tenantId, username), config);
+        logger.info("Configured MFA for user " + username + " of tenant " + tenantId + " type: " + config.getType());
+    }
+    
+    /**
+     * Set the HS256 secret that verifies a tenant's JWTs. Without one, every JWT of that tenant is refused.
+     *
+     * @throws IllegalArgumentException if the tenant is missing or the secret is shorter than 32 bytes
+     */
+    public void setJwtSecret(String tenantId, String secret) {
+        if (tenantId == null || tenantId.isBlank() || secret == null) {
+            throw new IllegalArgumentException("Tenant and JWT secret are required");
+        }
+        byte[] bytes = secret.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length < MIN_JWT_SECRET_BYTES) {
+            throw new IllegalArgumentException("JWT secret must be at least " + MIN_JWT_SECRET_BYTES + " bytes");
+        }
+        jwtKeys.put(tenantId, new HmacKey(bytes));
+        logger.info("Configured JWT secret for tenant: " + tenantId);
     }
     
     /**
@@ -454,6 +542,24 @@ public class AdvancedSecurityManager {
     
     // Private helper methods
     
+    private static void requireUserAndTenant(String username, String tenantId) {
+        if (username == null || username.isBlank() || tenantId == null || tenantId.isBlank()) {
+            throw new IllegalArgumentException("Username and tenant are required");
+        }
+    }
+    
+    private AuthenticationResult refuseChallenge(String tenantId) {
+        auditLogger.log(SecurityAuditEntry.builder()
+            .principalId("unknown")
+            .tenantId(tenantId)
+            .action("mfa_complete")
+            .resource("security/mfa")
+            .success(false)
+            .errorMessage("Invalid challenge ID")
+            .build());
+        return AuthenticationResult.failure("Invalid challenge");
+    }
+    
     private SecurityContext createSecurityContext(String username, String tenantId, String authMethod) {
         Set<String> roles = userRoles.getOrDefault(username, Collections.emptySet());
         Map<String, Object> permissions = userPermissions.getOrDefault(username, Collections.emptyMap());
@@ -474,27 +580,18 @@ public class AdvancedSecurityManager {
             .build();
     }
     
-    private boolean validateCredentials(String username, String password, String tenantId) {
-        // This would integrate with actual authentication provider (LDAP, database, etc.)
-        // For demo purposes, we'll use simple validation
-        return username != null && !username.trim().isEmpty() && 
-               password != null && password.length() >= 8;
+    private PasswordAccount newAccount(String password) {
+        return new PasswordAccount(password, configuration.getMaxFailedAttempts(), configuration.getLockoutDuration());
     }
     
-    private String generateMfaChallenge(String username, MfaConfiguration config) {
+    private String generateMfaChallenge(UserKey user) {
         String challengeId = UUID.randomUUID().toString();
-        pendingMfaChallenges.put(challengeId, username);
+        pendingMfaChallenges.put(challengeId, user);
         
         // Schedule challenge cleanup
         scheduler.schedule(() -> pendingMfaChallenges.remove(challengeId), 5, TimeUnit.MINUTES);
         
         return challengeId;
-    }
-    
-    private boolean validateMfaCode(String username, String code, MfaConfiguration config) {
-        // This would integrate with actual MFA provider (TOTP, SMS, etc.)
-        // For demo purposes, we'll use simple validation
-        return code != null && code.length() == 6 && code.matches("\\d+");
     }
     
     private boolean isCertificateTrusted(X509Certificate certificate) {
@@ -510,16 +607,59 @@ public class AdvancedSecurityManager {
         return false;
     }
     
-    private JwtClaims parseAndValidateJwt(String token, String tenantId) throws Exception {
-        // This would use a proper JWT library like jjwt
-        // For demo purposes, creating a simple implementation
-        String secret = jwtSecrets.get(tenantId);
-        if (secret == null) {
+    /**
+     * Checks the signature first, then expiry, issuer, audience and tenant.
+     * Only HS256 is accepted, whatever algorithm the token header announces.
+     */
+    private JwtClaims parseAndValidateJwt(String token, String tenantId) {
+        if (token == null || tenantId == null) {
+            throw new SecurityException("JWT and tenant are required");
+        }
+        Key key = jwtKeys.get(tenantId);
+        if (key == null) {
             throw new SecurityException("No JWT secret configured for tenant: " + tenantId);
         }
         
-        // Simple JWT parsing (would use proper library in production)
-        return new JwtClaims("user", tenantId, Set.of("USER"), Map.of(), Instant.now().plusSeconds(3600));
+        JwtConsumer consumer = new JwtConsumerBuilder()
+            .setJwsAlgorithmConstraints(AlgorithmConstraints.ConstraintType.PERMIT, AlgorithmIdentifiers.HMAC_SHA256)
+            .setVerificationKey(key)
+            .setRequireExpirationTime()
+            .setRequireSubject()
+            .setExpectedIssuer(configuration.getJwtIssuer())
+            .setExpectedAudience(JWT_AUDIENCE)
+            .build();
+        
+        try {
+            org.jose4j.jwt.JwtClaims claims = consumer.processToClaims(token);
+            if (!tenantId.equals(claims.getClaimValue(JWT_TENANT_CLAIM))) {
+                throw new SecurityException("JWT was issued for another tenant");
+            }
+            
+            // An absent claim and an explicit null both grant nothing. Any other shape is refused.
+            Set<String> roles = new HashSet<>();
+            Object roleClaim = claims.getClaimValue("roles");
+            if (roleClaim instanceof List<?> list && list.stream().allMatch(String.class::isInstance)) {
+                list.forEach(role -> roles.add((String) role));
+            } else if (roleClaim != null) {
+                throw new SecurityException("JWT has a malformed claim: roles");
+            }
+            Map<String, Object> permissions = new HashMap<>();
+            Object permissionClaim = claims.getClaimValue("permissions");
+            if (permissionClaim instanceof Map<?, ?> map) {
+                map.forEach((name, value) -> permissions.put(String.valueOf(name), value));
+            } else if (permissionClaim != null) {
+                throw new SecurityException("JWT has a malformed claim: permissions");
+            }
+            return new JwtClaims(claims.getSubject(), claims.getIssuer(), roles, permissions,
+                Instant.ofEpochMilli(claims.getExpirationTime().getValueInMillis()), claims.getAudience());
+        } catch (InvalidJwtException e) {
+            // The library's message can hold the token and its claims, so log only the error codes.
+            throw new SecurityException("JWT rejected, error codes " + e.getErrorDetails().stream()
+                .map(detail -> String.valueOf(detail.getErrorCode()))
+                .collect(Collectors.joining(",")));
+        } catch (MalformedClaimException e) {
+            throw new SecurityException("JWT has a malformed claim");
+        }
     }
     
     private boolean checkAccessPolicies(SecurityContext context, String resource, String action) {
@@ -609,7 +749,7 @@ public class AdvancedSecurityManager {
     // Helper classes
     
     public static class MfaConfiguration {
-        private final String type; // TOTP, SMS, EMAIL
+        private final String type; // TOTP
         private final boolean enabled;
         private final String secret;
         
@@ -624,6 +764,9 @@ public class AdvancedSecurityManager {
         public String getSecret() { return secret; }
     }
     
+    private record UserKey(String tenantId, String username) {
+    }
+    
     private static class JwtClaims {
         private final String subject;
         private final String issuer;
@@ -633,13 +776,13 @@ public class AdvancedSecurityManager {
         private final List<String> audience;
         
         public JwtClaims(String subject, String issuer, Set<String> roles, 
-                        Map<String, Object> permissions, Instant expiration) {
+                        Map<String, Object> permissions, Instant expiration, List<String> audience) {
             this.subject = subject;
             this.issuer = issuer;
             this.roles = roles;
             this.permissions = permissions;
             this.expiration = expiration;
-            this.audience = List.of("amcp");
+            this.audience = audience;
         }
         
         public String getSubject() { return subject; }
